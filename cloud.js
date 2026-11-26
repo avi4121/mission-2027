@@ -1,0 +1,15 @@
+import {config} from './firebase-config.js';
+const el=id=>document.getElementById(id), status=s=>el('cloudStatus').textContent=s;
+if(config){try{
+const {initializeApp}=await import('https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js');
+const {getAuth,signInWithEmailAndPassword,createUserWithEmailAndPassword,signOut,onAuthStateChanged}=await import('https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js');
+const {getFirestore,doc,getDoc,setDoc,onSnapshot,runTransaction}=await import('https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js');
+const app=initializeApp(config),auth=getAuth(app),db=getFirestore(app);let ref=null,version=0,ready=false,dirty=false,applying=false,unsub=null,busy=false;
+const guard=fn=>async()=>{try{await fn()}catch(e){status(e.message)}};
+const apply=x=>{applying=true;window.missionSet(x);applying=false};
+async function push(force=false){if(!ref||busy||(!ready&&!force))return;busy=true;dirty=false;try{let state=JSON.stringify(window.missionGet());version=await runTransaction(db,async tx=>{let snap=await tx.get(ref),v=snap.data()?.version||0;if(!force&&v!==version)throw Error('Cloud changed. Back up local progress, then choose download or upload.');tx.set(ref,{state,version:v+1});return v+1});ready=true;status('Cloud saved');}catch(e){dirty=true;ready=false;status(e.message)}finally{busy=false;if(dirty&&ready)push()}}
+window.missionCloudChanged=()=>{if(!applying){dirty=true;if(ready)push()}};
+el('signIn').onclick=guard(()=>signInWithEmailAndPassword(auth,el('cloudEmail').value,el('cloudPassword').value));el('signUp').onclick=guard(()=>createUserWithEmailAndPassword(auth,el('cloudEmail').value,el('cloudPassword').value));el('signOut').onclick=guard(()=>signOut(auth));el('pushCloud').onclick=guard(async()=>{if(ref&&confirm('Replace cloud progress with this device?'))await push(true)});el('pullCloud').onclick=guard(async()=>{if(!ref)return;let snap=await getDoc(ref);if(snap.exists()&&confirm('Replace local progress with cloud progress?')){apply(JSON.parse(snap.data().state));version=snap.data().version;dirty=false;ready=true;status('Cloud connected')}});
+onAuthStateChanged(auth,async user=>{unsub?.();ready=false;ref=null;if(!user){status('Signed out');return}ref=doc(db,'users',user.uid);try{let snap=await getDoc(ref);version=snap.data()?.version||0;status(snap.exists()?'Choose download or upload to start syncing.':'Choose upload to initialise cloud progress.');unsub=onSnapshot(ref,s=>{if(!ready||busy||!s.exists()||s.data().version===version)return;if(dirty){ready=false;status('Sync conflict — choose download or upload');return}apply(JSON.parse(s.data().state));version=s.data().version;status('Cloud updated')},e=>status(e.message))}catch(e){status(e.message)}});
+window.addEventListener('online',()=>{if(dirty&&ready)push()});
+}catch(e){status('Cloud unavailable: '+e.message)}}else{status('Firebase is not configured. Local tracking and backups still work.');for(const id of ['signIn','signUp','signOut','pullCloud','pushCloud'])el(id).disabled=true}
